@@ -1,18 +1,19 @@
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { lerAcervoManual } from './acervo-manual.mjs';
 
 const [fonte, produto, estagio] = process.argv.slice(2);
 if (!fonte || !produto || !estagio) throw Error('Uso: node montar.mjs <fonte do release> <produto extraído> <estágio novo>');
 const importar = relativo => import(pathToFileURL(resolve(fonte, relativo)).href);
-const { lerAcervoManual } = await importar('_i.caminus/build/ler-acervo-manual.ts');
+const { validarCadastroManual, validarTamanhoCadastroManual } = await importar('_i.caminus/build/validar-cadastro-manual.ts');
 const { distribuirShards } = await importar('_i.caminus/produto/src/distribuir-shards.ts');
 const { validarArvorePublica, validarNamespaces } = await importar('_i.caminus/build/blindagem.ts');
 const perfil = JSON.parse(await readFile(join(fonte, '_i.caminus/config/caminus.json'), 'utf8'));
 validarNamespaces(perfil);
 if (perfil.basePublica !== '/') throw Error('A demonstração exige um resolvedor montado na raiz.');
 const registros = JSON.parse(await readFile('_i.acervo/banco/registros.json', 'utf8'));
-const manuais = await lerAcervoManual('_i.acervo/manual', perfil);
+const manuais = await lerAcervoManual('_i.acervo/manual', perfil, validarCadastroManual, validarTamanhoCadastroManual);
 const destinos = new Set(manuais.map(item => item.destino));
 if (registros.some(([, url]) => destinos.has(url))) throw Error('Destino já cadastrado na modalidade manual.');
 
