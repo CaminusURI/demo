@@ -1,0 +1,105 @@
+name: Publicar demonstração
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: '17 5 * * *'
+permissions: {}
+concurrency:
+  group: caminus-demo-pages
+  cancel-in-progress: false
+jobs:
+  montar:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      versao: ${{ steps.release.outputs.tag }}
+      dados: ${{ steps.projecao.outputs.dados }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+      - name: Obter produto e identificar a revisão normativa correspondente
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM: CaminusURI/Caminus
+        run: |
+          set -euo pipefail
+          release=$(gh api "repos/$UPSTREAM/releases/latest")
+          tag=$(jq -er '.tag_name' <<< "$release")
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          versao=${tag#v}
+          asset=$(jq -cer --arg zip "caminus-$versao.zip" --arg tar "caminus-$versao.tar.gz" '[.assets[] | select(.state == "uploaded" and (.name == $zip or .name == $tar))] | sort_by(.name != $zip) | first' <<< "$release")
+          nome=$(jq -er .name <<< "$asset")
+          digest=$(jq -er .digest <<< "$asset")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          produto="$RUNNER_TEMP/produto"
+          mkdir "$produto"
+          gh release download "$tag" --repo "$UPSTREAM" --pattern "$nome" --dir "$RUNNER_TEMP"
+          echo "${digest#sha256:}  $RUNNER_TEMP/$nome" | sha256sum --check
+          case "$nome" in
+            *.zip) unzip -q "$RUNNER_TEMP/$nome" 404.html index.html -d "$produto" ;;
+            *.tar.gz) tar -xzf "$RUNNER_TEMP/$nome" -C "$produto" 404.html index.html ;;
+          esac
+          sha=$(gh api "repos/$UPSTREAM/commits/$tag" --jq .sha)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Produto $tag · revisão $sha · digest $digest" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: CaminusURI/Caminus
+          ref: ${{ steps.release.outputs.sha }}
+          path: _i.upstream
+          persist-credentials: false
+      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b
+      - id: projecao
+        run: |
+          node _i.demo/montar.mjs _i.upstream "$RUNNER_TEMP/produto" "$RUNNER_TEMP/pages"
+          cd "$RUNNER_TEMP/pages"
+          dados=$(find . -name '*.json' -type f -print0 | sort -z | xargs -0 sha256sum | base64 -w0)
+          test -n "$dados"
+          echo "dados=$dados" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa
+        with:
+          path: ${{ runner.temp }}/pages
+  publicar:
+    needs: montar
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e
+      - name: Conferir os cadastros publicados pelo domínio
+        env:
+          BASE: ${{ steps.deploy.outputs.page_url }}
+          DADOS: ${{ needs.montar.outputs.dados }}
+          VERSAO: ${{ needs.montar.outputs.versao }}
+        run: |
+          set -euo pipefail
+          host="https://${BASE#*://}"
+          for tentativa in {1..12}; do
+            correto=1
+            while read -r digest relativo; do
+              [[ "$digest" =~ ^[0-9a-f]{64}$ && "$relativo" =~ ^\./[a-zA-Z0-9_./-]+$ ]] || exit 1
+              curl --fail --silent --show-error --max-time 15 --output "$RUNNER_TEMP/dado" "${host%/}/${relativo#./}?revisao=$GITHUB_SHA" && echo "$digest  $RUNNER_TEMP/dado" | sha256sum --check --status || correto=0
+            done < <(base64 -d <<< "$DADOS")
+            if [[ "$correto" == 1 ]]; then
+              echo "Cadastros do release $VERSAO conferidos em $host." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1
