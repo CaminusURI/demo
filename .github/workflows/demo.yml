@@ -48,6 +48,13 @@ jobs:
             *.zip) unzip -q "$RUNNER_TEMP/$nome" 404.html index.html -d "$produto" ;;
             *.tar.gz) tar -xzf "$RUNNER_TEMP/$nome" -C "$produto" 404.html index.html ;;
           esac
+          # A demonstração não instala nem publica o plano de gestão.
+          if [[ "$nome" == *.zip && "$tag" != v0.2.1 ]]; then
+            unzip -p "$RUNNER_TEMP/$nome" _i.actions/politica.json | jq -e '
+            .issues == {ativa:false, criar:"nenhum", alterar:"nenhum", remover:"nenhum"} and
+            .integracoes == {ativa:false, permissoes:{criar:false, alterar:false, remover:false}, instalacoes:{}}
+            ' >/dev/null
+          fi
           sha=$(gh api "repos/$UPSTREAM/commits/$tag" --jq .sha)
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
@@ -64,6 +71,7 @@ jobs:
         run: |
           node _i.demo/montar.mjs _i.upstream "$RUNNER_TEMP/produto" "$RUNNER_TEMP/pages"
           cd "$RUNNER_TEMP/pages"
+          for privado in _i.actions _i.estado .github; do test ! -e "$privado"; done
           dados=$(find . -name '*.json' -type f -print0 | sort -z | xargs -0 sha256sum | base64 -w0)
           test -n "$dados"
           echo "dados=$dados" >> "$GITHUB_OUTPUT"
